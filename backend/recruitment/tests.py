@@ -5,7 +5,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from pypdf import PdfWriter
@@ -18,9 +17,6 @@ from .models import Candidate, Job, ProposedAction
 class WorkspaceTests(APITestCase):
     @classmethod
     def setUpTestData(cls):
-        cls.staff = get_user_model().objects.create_user('recruiter', password='test-only', is_staff=True)
-        cls.other_staff = get_user_model().objects.create_user('other', is_staff=True)
-        cls.viewer = get_user_model().objects.create_user('viewer')
         cls.job = Job.objects.create(title='Backend Engineer')
         cls.candidate = Candidate.objects.create(
             name='Alex Chen', email='alex@example.com', stage='Interview', notice_period_days=0, job=cls.job,
@@ -39,24 +35,28 @@ class WorkspaceTests(APITestCase):
     def upload(self, endpoint, name, content):
         return self.client.post(endpoint, {'file': SimpleUploadedFile(name, content)}, format='multipart')
 
-    def act(self, proposal, action):
-        return self.client.post(f'/api/actions/{proposal["id"]}/{action}/', {}, format='json')
+    def act(self, proposal, action, client=None):
+        client = client or self.client
+        return client.post(f'/api/actions/{proposal["id"]}/{action}/', {
+            'confirmation_token': proposal.get('confirmation_token'),
+        }, format='json')
 
     def assert_stage(self, stage):
         self.candidate.refresh_from_db()
         self.assertEqual(self.candidate.stage, stage)
 
-    def test_login_and_logout_with_session_and_csrf(self):
+    def test_local_browser_can_write_with_csrf_token(self):
         browser = APIClient(enforce_csrf_checks=True)
-        self.assertFalse(browser.get('/api/session/').data['authenticated'])
-        login = browser.post('/api/login/', {'username': 'recruiter', 'password': 'test-only'}, format='json', HTTP_X_CSRFTOKEN=browser.cookies['csrftoken'].value)
-        self.assertTrue(login.data['is_staff'])
-        self.assertEqual(browser.get('/api/session/').data['username'], 'recruiter')
-        logout = browser.post('/api/logout/', {}, format='json', HTTP_ORIGIN='http://127.0.0.1:5173', HTTP_X_CSRFTOKEN=browser.cookies['csrftoken'].value)
-        self.assertFalse(logout.data['authenticated'])
+        self.assertEqual(browser.get('/api/metrics/').status_code, 200)
+        origin = 'http://127.0.0.1:5173'
+        job = {'title': 'Local browser job'}
+        self.assertEqual(browser.post('/api/jobs/', job, format='json', HTTP_ORIGIN=origin).status_code, 403)
+        response = browser.post('/api/jobs/', job, format='json', HTTP_ORIGIN=origin,
+                                HTTP_X_CSRFTOKEN=browser.cookies['csrftoken'].value)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['title'], job['title'])
 
     def test_candidate_and_job_crud(self):
-        self.client.force_authenticate(self.staff)
         job = self.client.post('/api/jobs/', {'title': 'QA engineer'}, format='json')
         self.assertEqual(job.status_code, 201)
         job_url = f'/api/jobs/{job.data["id"]}/'
@@ -79,7 +79,6 @@ class WorkspaceTests(APITestCase):
         self.assertEqual(self.client.delete(candidate_url).status_code, 204)
 
     def test_messy_csv_normalizes_and_updates_by_email(self):
-        self.client.force_authenticate(self.staff)
         # Seed the duplicate deliberately so no second row is created for the same email.
         Candidate.objects.create(name='Kabir Singh', email='KABIR.SINGH@example.com')
         sample = Path(__file__).resolve().parents[2] / 'sample-data' / 'messy_candidates.csv'
@@ -102,7 +101,6 @@ class WorkspaceTests(APITestCase):
         self.assertEqual(unknown['sources'], [])
 
     def test_policy_uploads_and_citations(self):
-        self.client.force_authenticate(self.staff)
         pdf = PdfWriter()
         page = pdf.add_blank_page(width=320, height=200)
         font = DictionaryObject({NameObject('/Type'): NameObject('/Font'), NameObject('/Subtype'): NameObject('/Type1'), NameObject('/BaseFont'): NameObject('/Helvetica')})
@@ -143,29 +141,23 @@ class WorkspaceTests(APITestCase):
         self.assertIn("I don't know", self.ask('What is the weather on Mars?')['answer'])
         urlopen.assert_not_called()
 
-    def test_stage_changes_require_staff_proposal_and_confirmation(self):
-        self.client.force_authenticate(self.viewer)
-        self.assertIsNone(self.ask('Move Alex Chen to Offer')['proposal'])
-        self.assertFalse(ProposedAction.objects.exists())
-
-        self.client.force_authenticate(self.staff)
+    def test_stage_changes_require_proposal_and_same_browser_confirmation(self):
         proposal = self.ask('Move Alex Chen to Offer')['proposal']
         self.assertEqual(proposal['status'], 'Pending')
         self.assert_stage('Interview')
 
-        self.client.force_authenticate(self.viewer)
-        self.assertEqual(self.act(proposal, 'approve').status_code, 403)
-        self.client.force_authenticate(self.other_staff)
-        self.assertEqual(self.act(proposal, 'approve').status_code, 404)
+        self.assertEqual(self.act({'id': proposal['id']}, 'approve').status_code, 403)
+        other_browser = APIClient()
+        other_browser.post('/api/chat/', {'message': 'Move Alex Chen to Hired'}, format='json')
+        self.assertEqual(self.act(proposal, 'approve', client=other_browser).status_code, 403)
+        self.assertEqual(self.act(proposal, 'reject', client=other_browser).status_code, 403)
         self.assert_stage('Interview')
 
-        self.client.force_authenticate(self.staff)
         self.assertEqual(self.act(proposal, 'approve').data['status'], 'Approved')
         self.assert_stage('Offer')
         self.assertEqual(self.act(proposal, 'approve').status_code, 409)
 
     def test_rejected_and_stale_proposals_leave_candidate_unchanged(self):
-        self.client.force_authenticate(self.staff)
         proposal = self.ask('Move Alex Chen to Offer')['proposal']
         self.assertEqual(self.act(proposal, 'reject').data['status'], 'Rejected')
         self.assert_stage('Interview')

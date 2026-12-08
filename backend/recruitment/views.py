@@ -2,7 +2,6 @@ import csv
 import io
 import re
 
-from django.contrib.auth import authenticate, login, logout
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
@@ -10,28 +9,23 @@ from django.db.models import Count, Q
 from django.middleware.csrf import get_token
 from django.utils import timezone
 from rest_framework import viewsets
-from rest_framework.decorators import api_view, permission_classes, parser_classes
+from rest_framework.decorators import api_view, parser_classes
 from rest_framework.parsers import MultiPartParser, FormParser
-from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from .assistant import answer_question
 from .models import Candidate, Job, PolicyDocument, ProposedAction
-from .permissions import IsRecruiter
+from .security import can_resolve_proposal, issue_proposal_token
 from .serializers import CandidateSerializer, JobSerializer, PolicyDocumentSerializer
 
 
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 
 class JobViewSet(viewsets.ModelViewSet):
-    def get_permissions(self):
-        return [AllowAny()] if self.action in {"list", "retrieve"} else [IsRecruiter()]
     queryset = Job.objects.annotate(candidate_count=Count("candidates")).order_by("-created_at")
     serializer_class = JobSerializer
 
 class CandidateViewSet(viewsets.ModelViewSet):
-    def get_permissions(self):
-        return [AllowAny()] if self.action in {"list", "retrieve"} else [IsRecruiter()]
     queryset = Candidate.objects.select_related("job").all()
     serializer_class = CandidateSerializer
     def get_queryset(self):
@@ -43,25 +37,8 @@ class CandidateViewSet(viewsets.ModelViewSet):
         return qs
 
 @api_view(["GET"])
-def session_info(request):
-    get_token(request)
-    return Response({"authenticated": request.user.is_authenticated, "is_staff": request.user.is_authenticated and request.user.is_staff, "username": request.user.username if request.user.is_authenticated else ""})
-
-@api_view(["POST"])
-def login_view(request):
-    username = request.data.get("username", "")
-    user = authenticate(request, username=username, password=request.data.get("password", ""))
-    if user is None: return Response({"error": "Username or password is incorrect."}, status=400)
-    login(request, user)
-    return Response({"authenticated": True, "is_staff": user.is_staff, "username": user.username})
-
-@api_view(["POST"])
-def logout_view(request):
-    logout(request)
-    return Response({"authenticated": False})
-
-@api_view(["GET"])
 def metrics(request):
+    get_token(request)
     return Response({"candidates": Candidate.objects.count(), "open_jobs": Job.objects.filter(status="Open").count(),
                       "interviews": Candidate.objects.filter(stage="Interview").count(), "offers": Candidate.objects.filter(stage="Offer").count(),
                       "recent": CandidateSerializer(Candidate.objects.select_related("job").order_by("-created_at")[:5], many=True).data,
@@ -70,8 +47,6 @@ def metrics(request):
 @api_view(["POST"])
 @parser_classes([MultiPartParser, FormParser])
 def import_candidates(request):
-    if not request.user.is_authenticated or not request.user.is_staff:
-        return Response({"error": "Sign in with a staff account to import candidates."}, status=403)
     uploaded = request.FILES.get("file")
     if not uploaded or not uploaded.name.lower().endswith(".csv"):
         return Response({"error": "Upload a CSV file."}, status=400)
@@ -132,8 +107,6 @@ def import_candidates(request):
 @parser_classes([MultiPartParser, FormParser])
 def documents(request):
     if request.method == "GET": return Response(PolicyDocumentSerializer(PolicyDocument.objects.order_by("-uploaded_at"), many=True).data)
-    if not request.user.is_authenticated or not request.user.is_staff:
-        return Response({"error": "Sign in with a staff account to upload policy documents."}, status=403)
     f = request.FILES.get("file")
     if not f or not (f.name.lower().endswith(".txt") or f.name.lower().endswith(".pdf")):
         return Response({"error": "Upload a .txt or .pdf policy document."}, status=400)
@@ -150,7 +123,7 @@ def documents(request):
     obj = PolicyDocument.objects.create(name=f.name, file=f, extracted_text=text[:100000])
     return Response(PolicyDocumentSerializer(obj).data, status=201)
 
-def make_proposal(question, user):
+def make_proposal(question, session):
     match = re.search(
         r"^(?:please\s+)?(?:move|change|update|set)\s+(?:candidate\s+)?(.+?)"
         r"\s+(?:to|into)\s+(Applied|Screening|Interview|Offer|Hired|Rejected)[.!?\s]*$",
@@ -159,9 +132,6 @@ def make_proposal(question, user):
     )
     if not match:
         return None
-    if not user.is_authenticated or not user.is_staff:
-        return {"error": "Sign in with a staff account to propose a stage change."}
-
     name, stage = match.group(1).strip(" \"'"), match.group(2).title()
     matches = list(Candidate.objects.filter(name__iexact=name)[:2])
     if not matches and name:
@@ -174,7 +144,7 @@ def make_proposal(question, user):
     if candidate.stage == stage:
         return {"error": f"{candidate.name} is already in {stage}."}
     proposal = ProposedAction.objects.create(
-        candidate=candidate, from_stage=candidate.stage, to_stage=stage, requested_by=user
+        candidate=candidate, from_stage=candidate.stage, to_stage=stage
     )
     return {
         "id": proposal.id,
@@ -182,6 +152,7 @@ def make_proposal(question, user):
         "from_stage": proposal.from_stage,
         "to_stage": stage,
         "status": proposal.status,
+        "confirmation_token": issue_proposal_token(session, proposal.id),
     }
 
 
@@ -190,7 +161,7 @@ def chat(request):
     question = str(request.data.get("message", "")).strip()
     if not question:
         return Response({"error": "Type a question first."}, status=400)
-    proposal = make_proposal(question, request.user)
+    proposal = make_proposal(question, request.session)
     if proposal:
         if "error" in proposal:
             return Response({"answer": proposal["error"], "sources": [], "proposal": None})
@@ -204,13 +175,14 @@ def chat(request):
 
 
 @api_view(["POST"])
-@permission_classes([IsRecruiter])
 @transaction.atomic
 def approve_action(request, action_id):
-    actions = ProposedAction.objects.filter(pk=action_id, requested_by=request.user)
+    if not can_resolve_proposal(request, action_id):
+        return Response({"error": "Open the proposal in the browser where it was created, or ask the assistant for a new one."}, status=403)
+    actions = ProposedAction.objects.filter(pk=action_id)
     now = timezone.now()
     claimed = actions.filter(status="Pending").update(
-        status="Approved", approved_by=request.user, executed_at=now,
+        status="Approved", executed_at=now,
     )
     if not claimed:
         if actions.exists():
@@ -227,10 +199,11 @@ def approve_action(request, action_id):
 
 
 @api_view(["POST"])
-@permission_classes([IsRecruiter])
 def reject_action(request, action_id):
-    actions = ProposedAction.objects.filter(pk=action_id, requested_by=request.user)
-    if actions.filter(status="Pending").update(status="Rejected", approved_by=request.user):
+    if not can_resolve_proposal(request, action_id):
+        return Response({"error": "Open the proposal in the browser where it was created, or ask the assistant for a new one."}, status=403)
+    actions = ProposedAction.objects.filter(pk=action_id)
+    if actions.filter(status="Pending").update(status="Rejected"):
         return Response({"status": "Rejected"})
     if actions.exists():
         return Response({"error": "This proposal has already been resolved."}, status=409)
