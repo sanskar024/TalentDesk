@@ -56,7 +56,7 @@ def groq_answer(key, question, history, passages):
     request = urllib.request.Request(
         'https://api.groq.com/openai/v1/chat/completions',
         data=json.dumps(payload).encode(),
-        headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'},
+        headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json', 'User-Agent': 'TalentDesk/1.0'},
     )
     try:
         with urllib.request.urlopen(request, timeout=30) as response:

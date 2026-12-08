@@ -118,6 +118,7 @@ class WorkspaceTests(APITestCase):
             ):
                 with self.subTest(question=question):
                     def completion(request, timeout):
+                        self.assertEqual(request.get_header('User-agent'), 'TalentDesk/1.0')
                         messages = json.loads(request.data)['messages']
                         payload = json.loads(messages[1]['content'])
                         self.assertEqual(payload['question'], question)
