@@ -134,6 +134,16 @@ class WorkspaceTests(APITestCase):
 
     @patch.dict(os.environ, {'GROQ_API_KEY': 'fixture-key'})
     @patch('recruitment.assistant.groq_answer')
+    def test_policy_text_without_file_can_be_cited(self, groq):
+        quote = 'Requests go to the team lead.'
+        PolicyDocument.objects.create(name='People policy · sample', extracted_text=quote)
+        groq.return_value = {'answer': quote, 'evidence': [{'passage': 0, 'quote': quote}]}
+        reply = self.ask('what is eave policy')
+        self.assertEqual(groq.call_args.args[3], [{'title': 'People policy · sample', 'text': quote}])
+        self.assertEqual(reply['sources'], [{'label': 'People policy · sample', 'detail': quote}])
+
+    @patch.dict(os.environ, {'GROQ_API_KEY': 'fixture-key'})
+    @patch('recruitment.assistant.groq_answer')
     def test_unsupported_questions_return_no(self, groq):
         PolicyDocument.objects.create(name='Guide', file='policies/guide.txt', extracted_text='Orientation takes one day.')
         groq.return_value = {'answer': 'No', 'evidence': []}

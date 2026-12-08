@@ -85,7 +85,7 @@ If port `8000` is occupied, use `python manage.py runserver 127.0.0.1:8010` in t
 
 - Create, view, update, and delete jobs and candidates through REST endpoints. The UI provides candidate/job creation and listing.
 - Import messy CSV headers such as `E-mail`, `Full Name`, `Job Title`, and `Notice Period`; normalize email/name/stage values, skip invalid rows, and merge duplicate email addresses.
-- Upload `.txt` and `.pdf` policies. The assistant cites the uploaded files used in its answer.
+- Ask about the sample people policy installed by `seed_demo`, or upload your own `.txt` and `.pdf` policies. The assistant cites each policy it uses and shows the supporting quote.
 - Ask a question such as “What is the annual leave allowance?” and follow up with “When should I request it?”
 - Ask “Move Arjun Kapoor to Interview”. The proposal shows the current and requested stages. Choose **Approve change** or **Decline** in the browser that created it. The server checks the proposal belongs to that browser session and confirms the candidate's stage still matches before updating it.
 - Open workspace search with **Ctrl+K** or **⌘K** to find a candidate, job, or policy document. **Notifications** opens recent candidate additions, and **Quick guide** explains the main workflows.
