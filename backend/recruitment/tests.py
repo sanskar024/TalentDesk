@@ -1,5 +1,6 @@
 import io
 import json
+from urllib.error import HTTPError
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,7 +12,7 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from rest_framework.test import APIClient, APITestCase
 
-from .models import Candidate, Job, ProposedAction
+from .models import Candidate, Job, PolicyDocument, ProposedAction
 
 
 class WorkspaceTests(APITestCase):
@@ -90,17 +91,14 @@ class WorkspaceTests(APITestCase):
         rohan = Candidate.objects.get(email='rohan.mehta@example.com')
         self.assertEqual((rohan.stage, rohan.notice_period_days), ('Applied', 0))
 
-    def test_candidate_and_job_questions_are_grounded(self):
-        interview = self.ask('Show candidates in interview')
-        self.assertIn('Alex Chen', interview['answer'])
-        self.assertEqual(interview['sources'][0]['label'], 'Candidate records')
-        self.assertIn('Alex Chen', self.ask('Who can join within 7 days?')['answer'])
-        self.assertIn('Backend Engineer', self.ask('Which jobs are open?')['answer'])
-        unknown = self.ask('What is the weather on Mars?')
-        self.assertIn("I don't know", unknown['answer'])
-        self.assertEqual(unknown['sources'], [])
+    def test_missing_key_reports_setup_error(self):
+        reply = self.client.post('/api/chat/', {'message': 'Hello'}, format='json')
+        self.assertEqual(reply.status_code, 503)
+        self.assertIn('GROQ_API_KEY', reply.data['error'])
 
-    def test_policy_uploads_and_citations(self):
+    @patch.dict(os.environ, {'GROQ_API_KEY': 'fixture-key'})
+    @patch('recruitment.assistant.urllib.request.urlopen')
+    def test_policy_uploads_and_citations(self, urlopen):
         pdf = PdfWriter()
         page = pdf.add_blank_page(width=320, height=200)
         font = DictionaryObject({NameObject('/Type'): NameObject('/Font'), NameObject('/Subtype'): NameObject('/Type1'), NameObject('/BaseFont'): NameObject('/Helvetica')})
@@ -119,37 +117,62 @@ class WorkspaceTests(APITestCase):
                 ('When does mentorship begin?', 'Mentorship begins on Friday.', 'mentorship.pdf'),
             ):
                 with self.subTest(question=question):
+                    def completion(request, timeout):
+                        messages = json.loads(request.data)['messages']
+                        payload = json.loads(messages[1]['content'])
+                        self.assertEqual(payload['question'], question)
+                        self.assertNotIn('Alex Chen', messages[1]['content'])
+                        idx = next(i for i, entry in enumerate(payload['passages']) if entry['title'] == source)
+                        output = {'answer': excerpt, 'evidence': [{'passage': idx, 'quote': excerpt}]}
+                        return io.BytesIO(json.dumps({'choices': [{'message': {'content': json.dumps(output)}}]}).encode())
+                    urlopen.side_effect = completion
                     reply = self.ask(question)
-                    self.assertIn(excerpt, reply['answer'])
-                    self.assertEqual(reply['sources'][0]['label'], source)
-            self.assertIn("I don't know", self.ask('What does the policy say about office parking?')['answer'])
+                    self.assertEqual(reply['answer'], excerpt)
+                    self.assertEqual(reply['sources'], [{'label': source, 'detail': excerpt}])
             self.assertEqual(self.upload('/api/documents/', 'empty.txt', b'  ').status_code, 400)
 
     @patch.dict(os.environ, {'GROQ_API_KEY': 'fixture-key'})
-    @patch('recruitment.assistant.urllib.request.urlopen')
-    def test_optional_llm_gets_retrieved_context(self, urlopen):
-        urlopen.return_value.__enter__.return_value = io.BytesIO(json.dumps({
-            'choices': [{'message': {'content': 'Alex is available. [Candidate records]'}}],
-        }).encode())
-        reply = self.ask('Who can join soon?')
-        payload = json.loads(urlopen.call_args.args[0].data)
-        self.assertIn('Alex Chen', payload['messages'][1]['content'])
-        self.assertNotIn('alex@example.com', payload['messages'][1]['content'])
-        self.assertEqual(reply['mode'], 'groq')
-        self.assertEqual(reply['sources'][0]['label'], 'Candidate records')
-        urlopen.reset_mock()
-        self.assertIn("I don't know", self.ask('What is the weather on Mars?')['answer'])
-        urlopen.assert_not_called()
+    @patch('recruitment.assistant.groq_answer')
+    def test_unsupported_questions_return_no(self, groq):
+        PolicyDocument.objects.create(name='Guide', file='policies/guide.txt', extracted_text='Orientation takes one day.')
+        groq.return_value = {'answer': 'No', 'evidence': []}
+        for question in ('What is the weather?', 'Who can join soon?'):
+            self.assertEqual(self.ask(question)['answer'], 'No')
+        self.assertEqual(groq.call_count, 2)
+        groq.return_value = {'answer': 'Seven days.', 'evidence': [{'passage': 0, 'quote': 'Seven days.'}]}
+        self.assertEqual(self.ask('How long?')['sources'], [])
+        self.assertEqual(self.ask('How long?')['answer'], 'No')
 
-    @patch('recruitment.assistant.answer_with_groq')
-    def test_chat_greets_without_sending_workspace_data(self, groq):
-        for message in ('hii', 'Hello there!', 'Hey'):
-            with self.subTest(message=message):
-                reply = self.ask(message)
-                self.assertTrue(reply['answer'].startswith('Hi!'))
-                self.assertEqual(reply['mode'], 'greeting')
-                self.assertEqual(reply['sources'], [])
-        groq.assert_not_called()
+    @patch.dict(os.environ, {'GROQ_API_KEY': 'fixture-key'})
+    @patch('recruitment.assistant.groq_answer')
+    def test_greeting_comes_from_model_even_before_upload(self, groq):
+        groq.return_value = {'kind': 'social', 'answer': 'Hello from the test model!', 'evidence': []}
+        reply = self.ask('hii')
+        self.assertEqual(reply['answer'], 'Hello from the test model!')
+        self.assertEqual(reply['mode'], 'groq')
+        self.assertEqual(groq.call_args.args[3], [])
+
+    @patch.dict(os.environ, {'GROQ_API_KEY': 'fixture-key'})
+    @patch('recruitment.assistant.groq_answer')
+    def test_followup_can_find_an_answer_in_a_later_batch(self, groq):
+        PolicyDocument.objects.create(name='Handbook', file='policies/handbook.txt', extracted_text='a' * 18000 + ' Apply by Friday.')
+        groq.side_effect = [
+            {'answer': 'No', 'evidence': []},
+            {'answer': 'Apply by Friday.', 'evidence': [{'passage': 0, 'quote': 'Apply by Friday.'}]},
+        ]
+        history = [{'role': 'user', 'text': 'When can I apply?'}]
+        reply = self.client.post('/api/chat/', {'message': 'What is the deadline?', 'history': history}, format='json')
+        self.assertEqual(reply.data['answer'], 'Apply by Friday.')
+        self.assertEqual(groq.call_args.args[2], history)
+
+    @patch.dict(os.environ, {'GROQ_API_KEY': 'fixture-key'})
+    @patch('recruitment.assistant.urllib.request.urlopen')
+    def test_provider_failure_reports_error(self, urlopen):
+        PolicyDocument.objects.create(name='Guide', file='policies/guide.txt', extracted_text='Orientation takes one day.')
+        urlopen.side_effect = HTTPError('https://api.groq.com', 401, 'Unauthorized', {}, None)
+        response = self.client.post('/api/chat/', {'message': 'How long is orientation?'}, format='json')
+        self.assertEqual(response.status_code, 503)
+        self.assertIn('Groq denied access', response.data['error'])
 
     def test_stage_changes_require_proposal_and_same_browser_confirmation(self):
         proposal = self.ask('Move Alex Chen to Offer')['proposal']

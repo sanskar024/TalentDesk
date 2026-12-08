@@ -7,8 +7,8 @@ TalentDesk is a small, full-stack recruiting workspace built for the Defitex Age
 - **Frontend:** React + Vite, responsive dark interface
 - **Backend:** Django REST Framework
 - **Database:** SQLite for a zero-setup local demo
-- **AI:** Optional Groq chat completions (`GROQ_API_KEY`). Without a key the app uses a grounded local response path and clearly reports when data is missing.
-- **Document search:** extracted text from uploaded PDF/TXT documents, ranked by keyword overlap
+- **AI:** Document Q&A uses Groq chat completions and requires `GROQ_API_KEY`.
+- **Document search:** Groq reads passages from uploaded PDF/TXT documents. Django checks each cited quotation against its source.
 
 ## Run locally
 
@@ -54,14 +54,14 @@ If port `8000` is unavailable, start Django with `python manage.py runserver 127
    GROQ_MODEL=openai/gpt-oss-20b
    ```
 
-3. Restart the Django backend and open **AI assistant**. Try “Who can join soon?” to get a Groq-generated answer that cites matching candidate records. The chatbot also uses relevant excerpts from uploaded policies.
+3. Restart the Django backend and open **AI assistant**. Upload a PDF or TXT under **Jobs & policies** and ask a question about it. Groq receives the question, recent document-chat turns, and document passages. Expand a source to read its supporting quotation. If the documents contain no answer, the chatbot replies **No**.
 
 ## What works
 
 - Create, view, update, and delete jobs and candidates through REST endpoints. The UI provides candidate/job creation and listing.
 - Import messy CSV headers such as `E-mail`, `Full Name`, `Job Title`, and `Notice Period`; normalize email/name/stage values, skip invalid rows, and merge duplicate email addresses.
-- Upload `.txt` and `.pdf` policies. The assistant cites retrieved document titles and live data sources.
-- Ask questions such as “Who can join soon?” or “Show candidates in interview”.
+- Upload `.txt` and `.pdf` policies. The assistant cites the uploaded files used in its answer.
+- Ask a question such as “What is the annual leave allowance?” and follow up with “When should I request it?”
 - Ask “Move Arjun Kapoor to Interview”. The proposal shows the current and requested stages. Choose **Approve change** or **Decline** in the browser that created it. The server checks the proposal belongs to that browser session and confirms the candidate's stage still matches before updating it.
 - Open workspace search with **Ctrl+K** or **⌘K** to find a candidate, job, or policy document. **Notifications** opens recent candidate additions, and **Quick guide** explains the main workflows.
 
@@ -77,4 +77,4 @@ Run `python manage.py test recruitment` from `backend` and `npm run build` from 
 
 ## Notes
 
-This is a focused demo, not a production hiring system. For deployment, configure a strong secret, HTTPS, database backups, private media storage, request limits, explicit recruiter roles, audit retention, and malware scanning for uploads. Policy matching is intentionally simple and the assistant should not be used as the sole basis for hiring decisions.
+This is a focused demo, not a production hiring system. For deployment, configure a strong secret, HTTPS, database backups, private media storage, request limits, explicit recruiter roles, audit retention, and malware scanning for uploads. Review the cited passages before using an answer for a hiring decision.

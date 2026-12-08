@@ -13,7 +13,7 @@ from rest_framework.decorators import api_view, parser_classes
 from rest_framework.parsers import MultiPartParser, FormParser
 from rest_framework.response import Response
 
-from .assistant import answer_question
+from .assistant import ChatUnavailable, answer_question
 from .models import Candidate, Job, PolicyDocument, ProposedAction
 from .security import can_resolve_proposal, issue_proposal_token
 from .serializers import CandidateSerializer, JobSerializer, PolicyDocumentSerializer
@@ -120,7 +120,7 @@ def documents(request):
     except Exception as exc: return Response({"error": f"Could not read this document: {exc}"}, status=400)
     if not text.strip():
         return Response({"error": "This document has no readable text."}, status=400)
-    obj = PolicyDocument.objects.create(name=f.name, file=f, extracted_text=text[:100000])
+    obj = PolicyDocument.objects.create(name=f.name, file=f, extracted_text=text)
     return Response(PolicyDocumentSerializer(obj).data, status=201)
 
 def make_proposal(question, session):
@@ -170,7 +170,18 @@ def chat(request):
             "sources": [{"label": "Candidate records", "detail": "Current candidate stage"}],
             "proposal": proposal,
         })
-    answer, sources, mode = answer_question(question)
+    history = request.data.get('history', [])
+    if not isinstance(history, list):
+        return Response({'error': 'Invalid conversation history.'}, status=400)
+    turns = [
+        {'role': turn['role'], 'text': turn['text'][:2000]}
+        for turn in history[-6:] if isinstance(turn, dict)
+        and turn.get('role') in ('user', 'assistant') and isinstance(turn.get('text'), str)
+    ]
+    try:
+        answer, sources, mode = answer_question(question, turns)
+    except ChatUnavailable as exc:
+        return Response({'error': str(exc)}, status=503)
     return Response({"answer": answer, "sources": sources, "proposal": None, "mode": mode})
 
 
