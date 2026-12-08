@@ -45,7 +45,17 @@ On Windows, activate the virtual environment with `.venv\Scripts\Activate.ps1` f
 
 If port `8000` is unavailable, start Django with `python manage.py runserver 127.0.0.1:8010` (or another available port), then set `TALENTDESK_API_PORT` to the same port before starting Vite. In PowerShell, run `$env:TALENTDESK_API_PORT = '8010'` in the frontend terminal.
 
-Optional AI setup: copy `.env.example` to `.env` in the project root and add a Groq API key. The assistant uses local read tools to query candidates, query jobs, and search policy excerpts. With a key, it sends the question and matching source context to Groq for phrasing. Without a key, it returns the retrieved facts directly. Answers show source labels, and a question with no matching context gets an “I don't know” response.
+## Enable Groq for the chatbot
+
+1. Create an API key in the [Groq Console](https://console.groq.com/keys).
+2. Create or edit `.env` in the TalentDesk project root, next to this README. Paste your key after `GROQ_API_KEY=` and save the file. Git ignores `.env`.
+
+   ```dotenv
+   GROQ_API_KEY=your_groq_api_key_here
+   GROQ_MODEL=openai/gpt-oss-20b
+   ```
+
+3. Restart the Django backend and open **AI assistant**. Try “Who can join soon?” to get a Groq-generated answer that cites matching candidate records. The chatbot also uses relevant excerpts from uploaded policies.
 
 ## What works
 
