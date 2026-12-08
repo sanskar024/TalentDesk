@@ -12,7 +12,12 @@ TalentDesk is a small, full-stack recruiting workspace built for the Defitex Age
 
 ## Run locally
 
-Requires Python 3.10+ and Node.js 20+.
+Requires Python 3.10+ and Node.js 22.12+.
+
+```bash
+git clone https://github.com/sanskar024/TalentDesk.git
+cd TalentDesk
+```
 
 ```bash
 # Terminal 1: backend
@@ -30,13 +35,17 @@ python manage.py runserver
 ```bash
 # Terminal 2: frontend
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
-Open http://localhost:5173. The Django API is proxied through Vite at `/api/`. Sign in with the staff account you created to approve changes proposed by the assistant. Workspace data is readable without signing in. Candidate/job writes, CSV imports, policy uploads, and assistant-proposed changes require an authenticated staff account. Assistant changes are rechecked against the candidate's current stage at approval time.
+Open http://localhost:5173. Vite proxies `/api/` to Django. Use **Recruiter account** to sign in with the staff account you created. The demo allows read-only browsing without signing in. Candidate and job changes, CSV imports, policy uploads, and stage-change proposals require staff access.
 
-Optional AI setup: copy `.env.example` to `.env` in the project root and add a Groq API key. The assistant is instructed to answer only from records and retrieved policy excerpts passed to it. All answers display their source records/documents. If Groq is not configured or unavailable, deterministic grounded replies are used.
+On Windows, activate the virtual environment with `.venv\Scripts\Activate.ps1` from PowerShell, or run `.venv\Scripts\python.exe` directly in place of `python`.
+
+If port `8000` is unavailable, start Django with `python manage.py runserver 127.0.0.1:8010` (or another available port), then set `TALENTDESK_API_PORT` to the same port before starting Vite. In PowerShell, run `$env:TALENTDESK_API_PORT = '8010'` in the frontend terminal.
+
+Optional AI setup: copy `.env.example` to `.env` in the project root and add a Groq API key. The assistant uses local read tools to query candidates, query jobs, and search policy excerpts. With a key, it sends the question and matching source context to Groq for phrasing. Without a key, it returns the retrieved facts directly. Answers show source labels, and a question with no matching context gets an “I don't know” response.
 
 ## What works
 
@@ -44,9 +53,14 @@ Optional AI setup: copy `.env.example` to `.env` in the project root and add a G
 - Import messy CSV headers such as `E-mail`, `Full Name`, `Job Title`, and `Notice Period`; normalize email/name/stage values, skip invalid rows, and merge duplicate email addresses.
 - Upload `.txt` and `.pdf` policies. The assistant cites retrieved document titles and live data sources.
 - Ask questions such as “Who can join soon?” or “Show candidates in interview”.
-- Ask “Move Alex Chen to Interview”. The assistant creates a proposal only. An authenticated staff user must approve it; the backend checks permissions and verifies the candidate stage has not changed since proposal creation.
+- While signed in, ask “Move Arjun Kapoor to Interview”. The proposal shows the current and requested stages. The recruiter who requested it can **Approve change** or **Decline**. The server checks the recruiter's permission, confirms the candidate's stage still matches, and updates the proposal and candidate in one database transaction.
+- Open workspace search with **Ctrl+K** or **⌘K** to find a candidate, job, or policy document. **Notifications** opens recent candidate additions, and **Quick guide** explains the main workflows.
 
-A purposely untidy sample CSV is included at `sample-data/messy_candidates.csv`; it contains inconsistent spacing/casing, duplicate emails, an invalid email, and an unrecognized stage so you can inspect the import cleanup.
+A purposely untidy sample CSV is included at `sample-data/messy_candidates.csv`. It contains inconsistent spacing and casing, emails that already exist in the demo, an invalid row, and an unrecognized stage.
+
+## Tests
+
+Run `python manage.py test recruitment` from `backend` and `npm run build` from `frontend`. The API tests cover recruiter sessions, candidate and job CRUD, CSV cleanup, PDF and TXT policy retrieval, source citations, unknown answers, and approvals against current candidate data. They use a temporary database and a mocked Groq response.
 
 ## API overview
 
