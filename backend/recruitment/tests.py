@@ -141,6 +141,16 @@ class WorkspaceTests(APITestCase):
         self.assertIn("I don't know", self.ask('What is the weather on Mars?')['answer'])
         urlopen.assert_not_called()
 
+    @patch('recruitment.assistant.answer_with_groq')
+    def test_chat_greets_without_sending_workspace_data(self, groq):
+        for message in ('hii', 'Hello there!', 'Hey'):
+            with self.subTest(message=message):
+                reply = self.ask(message)
+                self.assertTrue(reply['answer'].startswith('Hi!'))
+                self.assertEqual(reply['mode'], 'greeting')
+                self.assertEqual(reply['sources'], [])
+        groq.assert_not_called()
+
     def test_stage_changes_require_proposal_and_same_browser_confirmation(self):
         proposal = self.ask('Move Alex Chen to Offer')['proposal']
         self.assertEqual(proposal['status'], 'Pending')
